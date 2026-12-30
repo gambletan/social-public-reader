@@ -1,0 +1,11 @@
+# Social Public Reader
+
+免登录读公开帖的 AI agent 技能：小红书 / B站 / YouTube / X 能读，抖音 / Reddit 只靠搜索摘要，微信朋友圈 / 视频号不行。
+
+- 不登录、不复用 Cookie、不用 API Key、不付费、不绕风控
+- 纯 Python 标准库脚本，零安装：`python3 bin/read_public.py "<url>"`
+- 技能说明见 [SKILL.md](SKILL.md)，平台能力均经实测（2026-12-30）
+
+思路借鉴 Agent-Reach（MIT）；代码自写，不含其登录 machinery。
+
+MIT License，所有人免费可用。
