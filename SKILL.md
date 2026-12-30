@@ -1,6 +1,6 @@
 ---
 name: social_public_reader
-description: 免登录读公开帖：小红书/B站/YouTube/X 能读，抖音/Reddit 只靠搜索摘要，微信朋友圈/视频号不行。用户问这些平台内容、趋势或发分享链接时用。
+description: 免登录读公开帖：小红书/B站/YouTube/X 能读，TikTok/抖音/Reddit 只靠搜索摘要，微信朋友圈/视频号不行。用户问这些平台内容、趋势或发分享链接时用。
 ---
 
 # Social Public Reader（免登录版，我们自己的）
@@ -17,6 +17,8 @@ github.com/Panniantong/Agent-Reach）；代码自写，不用它的登录 machin
 | B站 | 搜索发现 + 视频页直读 | 标题、简介、作者、播放/赞/藏、日期 | 字幕、评论、弹幕；公开 API 412 被拦，别用 |
 | YouTube | 搜索发现 + 视频页直读 + oEmbed | 标题、作者、缩略图、简介节选（全文靠搜索摘要） | 字幕转录、评论 |
 | X | 网页搜索找带 status 链接的盘点文 → `api.fxtwitter.com/status/<id>` | 全文、作者、时间、赞/藏/浏览、引用帖 | 回复串、站内搜索；`site:x.com` 搜不到，直连 x.com 被拦 |
+| TikTok | 搜索发现；oEmbed 仅验证视频存在 | 索引摘要含文案/作者/数据（标抓取日期） | oEmbed 无标题/作者/封面只有 embed 代码；直连空壳；趋势/搜索/评论不行 |
+| Instagram | 已有 IG 连接器 + social.search 查竞品公开帖 | 自己账号 insights、竞品公开帖 | 开源抓取器全要登录态，不装不抄 |
 | 抖音 | 只有搜索发现 | 索引摘要（标抓取日期） | 直连是空壳；转录、评论不行 |
 | Reddit | 只有搜索摘要/镜像 | 摘要（标来源） | 直连被拦：old 跳登录、.json 403 |
 | 微信 | 无公开路径 | 公众号文章链接可试读 | 朋友圈、视频号不行，要用户截图 |
