@@ -1,13 +1,13 @@
 ---
 name: social_public_reader
-description: 免登录读公开帖：小红书/B站/YouTube/X/抖音（分享页）能读，TikTok/Reddit 只靠搜索摘要，微信朋友圈/视频号不行。用户问这些平台内容、趋势或发分享链接时用。
+description: 免登录读公开帖：小红书/B站/YouTube/X/抖音（分享页）/微信公众号能读，TikTok/Reddit 只靠搜索摘要，微信朋友圈/视频号不行。用户问这些平台内容、趋势或发分享链接时用。
 ---
 
 # Social Public Reader（免登录版，我们自己的）
 
 思路借鉴 Agent-Reach（MIT, © 2025 Agent Eyes,
 github.com/Panniantong/Agent-Reach）；代码自写，不用它的登录 machinery。
-实测 2026-12-30（抖音 2026-12-31 补测），各一次、无登录无 Cookie。
+实测 2026-12-30（抖音/微信 2026-12-31 补测），各一次、无登录无 Cookie。
 
 ## 平台速查
 
@@ -21,7 +21,9 @@ github.com/Panniantong/Agent-Reach）；代码自写，不用它的登录 machin
 | Instagram | 已有 IG 连接器 + social.search 查竞品公开帖 | 自己账号 insights、竞品公开帖 | 开源抓取器全要登录态，不装不抄 |
 | 抖音 | 短链/视频链接提取 ID → `iesdouyin.com/share/video/<id>/` 分享页（移动 UA）解析 `_ROUTER_DATA` | 文案、作者、日期、赞/评/藏/分享数、封面、带水印播放地址（720p） | 评论内容、字幕转录、站内搜索、主页列表；桌面 UA 跳空壳，必须移动 UA；过期短链跳首页如实报 |
 | Reddit | 只有搜索摘要/镜像 | 摘要（标来源） | 直连被拦：old 跳登录、.json 403 |
-| 微信 | 无公开路径 | 公众号文章链接可试读 | 朋友圈、视频号不行，要用户截图 |
+| 微信朋友圈 | 无公开 URL | — | 动态本身好友可见、无分享链接，只能用户截图；朋友圈里的公众号/视频号卡片按下面两行读 |
+| 微信公众号 | `mp.weixin.qq.com` 文章链接直读，解析 `js_content` | 全文、标题、公众号名、发布时间、图片（mmbiz 无防盗链） | 阅读/赞/评论、历史文章列表；临时签名链接会过期；触发「环境异常」验证就停手回报，不绕 |
+| 微信视频号 | `weixin.qq.com/sph/` 链接只确认类型 | —（预览页是 JS 空壳） | 标题/作者/封面/播放地址免登录都拿不到，要用户保存/录屏或复制文案 |
 
 ## 统一流程
 
@@ -29,7 +31,7 @@ github.com/Panniantong/Agent-Reach）；代码自写，不用它的登录 machin
    摘要不是全文，标注来源和新鲜度。
 2. **精读**：分享链接跑
    `python3 bin/read_public.py "<url>"`
-   （抽 og/meta/可见文本，识别登录墙；抖音链接自动走分享页分支）；X 用 fxtwitter 镜像；YouTube 核作者用
+   （抽 og/meta/可见文本，识别登录墙；抖音链接自动走分享页分支，公众号链接自动走 js_content 分支，视频号链接直接报读不到）；X 用 fxtwitter 镜像；YouTube 核作者用
    `youtube.com/oembed?url=<watch-url>&format=json`。
 3. **报告**：标题/正文/作者/日期 + 原链接 + 读不到什么。失败直说
    未读到 / 登录墙 / 限流，不编内容。
