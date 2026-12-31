@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read a public share link without login (Xiaohongshu/Bilibili/YouTube/Douyin...).
+"""Read a public share link without login (Xiaohongshu/Bilibili/YouTube/Douyin/WeChat...).
 
 Our own thin wrapper (stdlib only): fetch the public URL once, parse
 OpenGraph/meta/title and visible text, detect login walls honestly.
@@ -7,6 +7,10 @@ Douyin links take a dedicated branch: the official iesdouyin share page
 with a mobile UA embeds window._ROUTER_DATA JSON (desc/author/stats/cover/
 watermarked play_addr) — no login, no cookies, no signature. We never
 strip the watermark (playwm stays playwm) and never mint a ttwid.
+WeChat Official Account articles (mp.weixin.qq.com/s/...) are read
+directly: full text lives in the js_content div. Moments posts have no
+public URL and Channels (weixin.qq.com/sph/...) preview pages are empty
+JS shells — both reported unreadable, never bypassed.
 No cookies, no session reuse, no retry loops, no risk-control bypass.
 Design inspired by studying Agent-Reach (MIT, github.com/Panniantong/Agent-Reach)
 channel layout; no code copied — their Xiaohongshu channel requires OpenCLI
@@ -32,12 +36,12 @@ WALL = re.compile(r"登录|登入|注册|验证码|安全验证|log\s*in|sign\s*
                   r"just a moment|access denied|请先登录|扫码登录", re.I)
 
 
-def fetch(url, ua=UA):
+def fetch(url, ua=UA, limit=2_000_000):
     # No Cookie header, no cookie jar: server Set-Cookie is dropped.
     req = urllib.request.Request(url, headers={"User-Agent": ua,
                                                 "Accept-Language": "zh-CN,zh;q=0.9"})
     with urllib.request.urlopen(req, timeout=20) as r:
-        body = r.read(2_000_000)
+        body = r.read(limit)
         if r.headers.get("Content-Encoding") == "gzip" or body[:2] == b"\x1f\x8b":
             body = gzip.decompress(body)
         return r.status, r.geturl(), body.decode("utf-8", "replace")
@@ -160,11 +164,96 @@ def read_douyin(url):
     return result, 0
 
 
+def _tag_text(page, element_id):
+    m = re.search(rf'id=["\']{element_id}["\'][^>]*>(.*?)</', page, re.S)
+    return html.unescape(re.sub(r"<[^>]+>", "", m.group(1))).strip() if m else ""
+
+
+def read_wechat_mp(url):
+    """WeChat Official Account article branch. One fetch, no retry.
+
+    Full text is server-rendered in the js_content div; images sit in
+    data-src (mmbiz.qpic.cn, no hotlink protection). Publish time is a
+    script variable (ori_create_time/create_time); the visible
+    publish_time element is an empty JS-filled shell. Read/like/comment
+    counts and article history need a logged-in session — not fetched.
+    Temporary signed links (src/timestamp/signature) expire, and some
+    IPs get an 环境异常 verification page: report honestly, never bypass.
+    """
+    try:
+        # Article pages run several MB of obfuscated JS around the body.
+        status, final, page = fetch(url, limit=10_000_000)
+    except urllib.error.HTTPError as e:
+        return ({"ok": False, "platform": "wechat_mp", "http_status": e.code,
+                 "error": f"HTTP {e.code}", "url": url}, 1)
+    except Exception as e:
+        return ({"ok": False, "platform": "wechat_mp",
+                 "error": str(e), "url": url}, 1)
+    if "wappoc_appmsgcaptcha" in page or "环境异常" in page:
+        return ({"ok": False, "platform": "wechat_mp", "http_status": status,
+                 "final_url": final, "url": url,
+                 "error": "环境异常 verification page; stopped, not bypassed"}, 1)
+    start = page.find('id="js_content"')
+    if start < 0:
+        return ({"ok": False, "platform": "wechat_mp", "http_status": status,
+                 "final_url": final, "url": url,
+                 "error": "no js_content in page (deleted/expired link or "
+                          "structure changed); not retried"}, 1)
+    end = len(page)
+    for marker in ("rich_media_area_extra", "rich_media_tool", "js_pc_qr_code"):
+        pos = page.find(marker, start)
+        if 0 <= pos < end:
+            end = pos
+    content = page[page.find(">", start) + 1:end]
+    text = visible_text(content)
+    if len(text) < 20:
+        return ({"ok": False, "platform": "wechat_mp", "http_status": status,
+                 "final_url": final, "url": url,
+                 "error": "js_content present but body empty; not retried"}, 1)
+    images = [html.unescape(u) for u in
+              re.findall(r'data-src=["\']([^"\']+)["\']', content)]
+    created = None
+    m = re.search(r"(?:ori_create_time|create_time)\s*[:=]\s*['\"]?(\d{10})",
+                  page)
+    if m:
+        created = int(m.group(1))
+    result = {
+        "ok": True,
+        "platform": "wechat_mp",
+        "http_status": status,
+        "final_url": final,
+        "title": meta(page, "og:title") or _tag_text(page, "activity-name"),
+        "account": _tag_text(page, "js_name"),
+        "summary": meta(page, "og:description"),
+        "create_time": created,
+        "create_time_iso": (datetime.datetime.fromtimestamp(
+            created, datetime.timezone.utc).isoformat() if created else ""),
+        "text": text,
+        "images": images,
+        "completeness": "full article body from js_content; no read/like/"
+                        "comment counts, no article history",
+    }
+    return result, 0
+
+
 def main():
     if len(sys.argv) != 2:
         print(json.dumps({"ok": False, "error": "usage: read_public.py <public-url>"}))
         return 2
     url = sys.argv[1]
+    if "weixin.qq.com/sph/" in url or "channels.weixin.qq.com" in url:
+        # Channels preview page is an empty JS shell; data loads via a
+        # credentialed internal API. Confirm type only, fetch nothing.
+        print(json.dumps(
+            {"ok": False, "platform": "wechat_channels", "url": url,
+             "error": "视频号链接，免登录读不到内容（预览页为空壳）；"
+                      "请用户保存/录屏或复制文案"},
+            ensure_ascii=False, indent=2))
+        return 1
+    if "mp.weixin.qq.com" in url:
+        result, code = read_wechat_mp(url)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return code
     if "douyin.com" in url:
         douyin = read_douyin(url)
         if douyin is not None:
