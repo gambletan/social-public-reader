@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""Read a public Xiaohongshu/Douyin share link without login.
+"""Read a public share link without login (Xiaohongshu/Bilibili/YouTube/Douyin...).
 
 Our own thin wrapper (stdlib only): fetch the public URL once, parse
 OpenGraph/meta/title and visible text, detect login walls honestly.
+Douyin links take a dedicated branch: the official iesdouyin share page
+with a mobile UA embeds window._ROUTER_DATA JSON (desc/author/stats/cover/
+watermarked play_addr) — no login, no cookies, no signature. We never
+strip the watermark (playwm stays playwm) and never mint a ttwid.
 No cookies, no session reuse, no retry loops, no risk-control bypass.
 Design inspired by studying Agent-Reach (MIT, github.com/Panniantong/Agent-Reach)
 channel layout; no code copied — their Xiaohongshu channel requires OpenCLI
 plus a logged-in dedicated browser, which we deliberately do not implement.
 """
+import datetime
 import gzip
 import html
 import json
@@ -18,12 +23,18 @@ import urllib.error
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36")
+# Douyin's share page is built for mobile sharing; desktop UA gets
+# redirected to the empty www.douyin.com shell. Mobile UA is required.
+MOBILE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+             "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 "
+             "Mobile/15E148 Safari/604.1")
 WALL = re.compile(r"登录|登入|注册|验证码|安全验证|log\s*in|sign\s*in|"
                   r"just a moment|access denied|请先登录|扫码登录", re.I)
 
 
-def fetch(url):
-    req = urllib.request.Request(url, headers={"User-Agent": UA,
+def fetch(url, ua=UA):
+    # No Cookie header, no cookie jar: server Set-Cookie is dropped.
+    req = urllib.request.Request(url, headers={"User-Agent": ua,
                                                 "Accept-Language": "zh-CN,zh;q=0.9"})
     with urllib.request.urlopen(req, timeout=20) as r:
         body = r.read(2_000_000)
@@ -47,11 +58,119 @@ def visible_text(page):
     return re.sub(r"\s+", " ", html.unescape(text)).strip()
 
 
+DOUYIN_ID = re.compile(r"(?:iesdouyin\.com/share/video|douyin\.com/video)/(\d+)")
+
+
+def _find_aweme(node):
+    """Recursively find the aweme dict (has desc + author/statistics)."""
+    if isinstance(node, dict):
+        if "desc" in node and ("author" in node or "statistics" in node):
+            return node
+        for v in node.values():
+            found = _find_aweme(v)
+            if found:
+                return found
+    elif isinstance(node, list):
+        for v in node:
+            found = _find_aweme(v)
+            if found:
+                return found
+    return None
+
+
+def _first_url(d):
+    urls = (d or {}).get("url_list") or []
+    return urls[0] if urls else ""
+
+
+def parse_douyin_page(page, aweme_id, final_url):
+    m = re.search(r"window\._ROUTER_DATA\s*=\s*", page)
+    if not m:
+        return None
+    try:
+        data, _ = json.JSONDecoder().raw_decode(page[m.end():].lstrip())
+    except (ValueError, IndexError):
+        return None
+    item = _find_aweme(data)
+    if not item:
+        return None
+    author = item.get("author") or {}
+    stats = item.get("statistics") or {}
+    video = item.get("video") or {}
+    created = item.get("create_time")
+    return {
+        "ok": True,
+        "platform": "douyin",
+        "aweme_id": str(item.get("aweme_id") or aweme_id),
+        "final_url": final_url,
+        "description": item.get("desc", ""),
+        "author": author.get("nickname", ""),
+        "author_unique_id": author.get("unique_id", ""),
+        "create_time": created,
+        "create_time_iso": (datetime.datetime.fromtimestamp(
+            created, datetime.timezone.utc).isoformat()
+            if isinstance(created, (int, float)) else ""),
+        "stats": {
+            "digg": stats.get("digg_count"),
+            "comment": stats.get("comment_count"),
+            "share": stats.get("share_count"),
+            "collect": stats.get("collect_count"),
+        },
+        "cover_url": _first_url(video.get("cover") or video.get("origin_cover")),
+        # Watermarked play address as served; never rewritten to play.
+        "play_url_watermarked": _first_url(video.get("play_addr")),
+        "completeness": "share-page _ROUTER_DATA; no comment bodies, "
+                        "no subtitles/transcript",
+    }
+
+
+def read_douyin(url):
+    """Douyin branch. Returns (result_dict, exit_code). One fetch, no retry."""
+    m = DOUYIN_ID.search(url)
+    try:
+        if m:  # known id -> official share page, mobile UA
+            aweme_id = m.group(1)
+            share = f"https://www.iesdouyin.com/share/video/{aweme_id}/"
+            status, final, page = fetch(share, ua=MOBILE_UA)
+        elif "v.douyin.com" in url:  # short link -> follow redirect once
+            status, final, page = fetch(url, ua=MOBILE_UA)
+            m = DOUYIN_ID.search(final)
+            if not m:  # expired short links bounce to the homepage
+                return ({"ok": False, "platform": "douyin", "url": url,
+                         "final_url": final,
+                         "error": "short link did not resolve to a video "
+                                  "(expired?); not retried"}, 1)
+            aweme_id = m.group(1)
+        else:
+            return None  # not a Douyin video link; generic branch handles it
+    except urllib.error.HTTPError as e:
+        return ({"ok": False, "platform": "douyin", "http_status": e.code,
+                 "error": f"HTTP {e.code}", "url": url}, 1)
+    except Exception as e:
+        return ({"ok": False, "platform": "douyin",
+                 "error": str(e), "url": url}, 1)
+    # Strip share-tracking query params from the reported URL.
+    result = parse_douyin_page(page, aweme_id, final.split("?")[0])
+    if not result:
+        return ({"ok": False, "platform": "douyin", "http_status": status,
+                 "final_url": final, "url": url,
+                 "error": "no _ROUTER_DATA aweme in share page "
+                          "(empty shell or structure changed); not retried"}, 1)
+    result["http_status"] = status
+    return result, 0
+
+
 def main():
     if len(sys.argv) != 2:
         print(json.dumps({"ok": False, "error": "usage: read_public.py <public-url>"}))
         return 2
     url = sys.argv[1]
+    if "douyin.com" in url:
+        douyin = read_douyin(url)
+        if douyin is not None:
+            result, code = douyin
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return code
     try:
         status, final, page = fetch(url)
     except urllib.error.HTTPError as e:
